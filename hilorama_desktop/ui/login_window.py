@@ -1,3 +1,4 @@
+import gc
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -27,9 +28,9 @@ class LoginWindow(tk.Tk):
 
         ttk.Label(frame, text="Hilorama Desktop", font=("Segoe UI", 18, "bold")).pack(pady=(0, 18))
 
-        self.usuario_var = tk.StringVar()
-        self.password_var = tk.StringVar()
-        self.licencia_var = tk.StringVar()
+        self.usuario_var = tk.StringVar(master=self)
+        self.password_var = tk.StringVar(master=self)
+        self.licencia_var = tk.StringVar(master=self)
 
         self._campo(frame, "Usuario", self.usuario_var)
         self._campo(frame, "Contraseña", self.password_var, show="*")
@@ -71,5 +72,17 @@ class LoginWindow(tk.Tk):
 
 def solicitar_login(auth_service=None, modulo="desktop"):
     win = LoginWindow(auth_service=auth_service, modulo=modulo)
-    win.mainloop()
-    return win.session
+    try:
+        win.mainloop()
+        return win.session
+    finally:
+        try:
+            win.destroy()
+        except tk.TclError:
+            # Entrar o cancelar ya puede haber destruido la ventana.
+            pass
+        # destroy() cierra Tk, pero quedan ciclos entre la ventana, sus widgets
+        # y StringVar. Liberarlos aqui evita que el GC de un worker destruya
+        # este interprete Tcl al arrancar la ventana principal.
+        del win
+        gc.collect()

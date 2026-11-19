@@ -11,7 +11,7 @@ from barcode.writer import ImageWriter
 from auditoria import registrar_evento
 import qrcode
 
-PRINTER_IP = "192.168.100.6"
+PRINTER_IP = "192.168.100.16"
 PRINTER_PORT = 9100
 PRINTER_TIMEOUT = 8.0
 

@@ -70,6 +70,30 @@ def _modo_api():
     return os.environ.get("HILORAMA_DATA_MODE", HILORAMA_DATA_MODE).strip().lower() == "api"
 
 
+def _buscar_chrome():
+    rutas = []
+    for variable in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        base = os.environ.get(variable, "").strip()
+        if base:
+            rutas.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
+    for ruta in rutas:
+        if ruta.is_file():
+            return str(ruta)
+    return shutil.which("chrome") or shutil.which("chrome.exe")
+
+
+def _abrir_pdf_en_chrome(ruta_pdf):
+    ruta_absoluta = str(Path(ruta_pdf).resolve())
+    chrome = _buscar_chrome()
+    if chrome:
+        try:
+            subprocess.Popen([chrome, ruta_absoluta])
+            return
+        except OSError:
+            pass
+    os.startfile(ruta_absoluta)
+
+
 def _nota_con_fechas_pedido_para_pdf(nota):
     nota_pdf = dict(nota or {})
     numero_pedido = str(nota_pdf.get("pedido") or "").strip()
@@ -185,6 +209,40 @@ def _validar_nota_pagable_ui(nota, parent=None):
 
 class InventarioNoComprobadoError(RuntimeError):
     pass
+
+
+class ProductoContextoAmbiguoError(LookupError):
+    pass
+
+
+def _normalizar_codigo_producto(valor):
+    codigo = str(valor or "").strip().upper()
+    if codigo.isdigit():
+        return codigo.lstrip("0") or "0"
+    return codigo
+
+
+def _seleccionar_producto_contexto(productos, codigo, marca=None, hilo=None):
+    codigo_objetivo = _normalizar_codigo_producto(codigo)
+    marca_objetivo = str(marca or "").strip().casefold()
+    hilo_objetivo = str(hilo or "").strip().casefold()
+    coincidencias = []
+
+    for producto in productos or []:
+        if _normalizar_codigo_producto(producto.get("codigo")) != codigo_objetivo:
+            continue
+        if marca_objetivo and str(producto.get("marca") or "").strip().casefold() != marca_objetivo:
+            continue
+        if hilo_objetivo and str(producto.get("hilo") or "").strip().casefold() != hilo_objetivo:
+            continue
+        coincidencias.append(producto)
+
+    if len(coincidencias) > 1:
+        raise ProductoContextoAmbiguoError(
+            f"El codigo {codigo} identifica mas de un producto en "
+            f"{marca or 'la marca seleccionada'} / {hilo or 'el hilo seleccionado'}."
+        )
+    return coincidencias[0] if coincidencias else None
 
 
 _CAMPOS_STOCK_API = (
@@ -1396,7 +1454,7 @@ def exportar_pdf_venta_premium(tree, win):
         ruta_logo="logo_hilorama.png"
     )
 
-    os.startfile(ruta_pdf)
+    _abrir_pdf_en_chrome(ruta_pdf)
 
 def exportar_pdf_venta_premium_desde_lista(tree, win):
     sel = tree.focus()
@@ -1453,7 +1511,7 @@ def exportar_pdf_venta_premium_desde_lista(tree, win):
         ruta_logo="logo_hilorama.png"
     )
 
-    os.startfile(ruta_pdf)
+    _abrir_pdf_en_chrome(ruta_pdf)
 
 def exportar_imagen_cotizacion_desde_lista(tree, win):
     sel = tree.focus()
@@ -1512,7 +1570,7 @@ def exportar_imagen_cotizacion_desde_lista(tree, win):
         )
         return
 
-    os.startfile(ruta_pdf)
+    _abrir_pdf_en_chrome(ruta_pdf)
 
 
 def exportar_pdf_cotizacion(id_nota):
@@ -1542,7 +1600,7 @@ def exportar_pdf_cotizacion(id_nota):
         )
         return
 
-    os.startfile(ruta_pdf)
+    _abrir_pdf_en_chrome(ruta_pdf)
 def exportar_pdf_seleccionada(tree):
     sel = tree.focus()
     if not sel:
@@ -2324,12 +2382,20 @@ def abrir_visor(root):
                 return
 
             for p in resultado["pedidos"]:
-
-                prod = obtener_producto_por_codigo(p["codigo"])
+                try:
+                    prod = _seleccionar_producto_contexto(
+                        productos,
+                        p["codigo"],
+                        marca_ctx,
+                        hilo_ctx,
+                    )
+                except ProductoContextoAmbiguoError as exc:
+                    messagebox.showerror("Producto ambiguo", str(exc), parent=ed)
+                    continue
                 if not prod:
                     messagebox.showerror(
                         "Error",
-                        f"No existe el producto {p['codigo']}",
+                        f"No existe el producto {p['codigo']} en {marca_ctx} / {hilo_ctx}",
                         parent=ed
                     )
                     continue
@@ -3154,12 +3220,21 @@ def editar_cotizacion(win, tree):
 
             codigo = str(codigo).strip()
 
-            prod = next((p for p in productos if str(p["codigo"]) == codigo), None)
+            try:
+                prod = _seleccionar_producto_contexto(
+                    productos,
+                    codigo,
+                    marca_ctx,
+                    hilo_ctx,
+                )
+            except ProductoContextoAmbiguoError as exc:
+                messagebox.showerror("Producto ambiguo", str(exc), parent=ed)
+                continue
 
             if not prod:
                 messagebox.showerror(
                     "Error",
-                    f"No existe el producto {codigo}",
+                    f"No existe el producto {codigo} en {marca_ctx} / {hilo_ctx}",
                     parent=ed
                 )
                 continue

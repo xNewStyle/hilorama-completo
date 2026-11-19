@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 import os
 from clientes import (
     listar_clientes,
@@ -10,6 +10,25 @@ from clientes import (
 from notas import listar_cotizaciones
 from cp_api import buscar_codigo_postal
 from clientes import normalizar_nombre
+from hilorama_desktop.security.authorization import is_legacy_sales_override_key
+
+
+CAMPOS_DIRECCION_CP_PROTEGIDOS = (
+    ("Estado", "estado"),
+    ("Municipio", "municipio"),
+    ("Colonia", "colonia"),
+)
+
+
+def _validar_edicion_direccion(clave, cliente_id, campo):
+    return is_legacy_sales_override_key(
+        clave,
+        {
+            "accion": "editar_direccion_envio_manual",
+            "cliente_id": cliente_id,
+            "campo": campo,
+        },
+    )
 
 # ================= VISOR DE CLIENTES =================
 
@@ -157,6 +176,64 @@ def editar_cliente_directo(cliente, parent, on_guardar=None):
             state="readonly" if readonly else "normal"
         ).pack(fill="x", padx=20)
 
+    def input_direccion_protegido(label, var, campo):
+        ctk.CTkLabel(card, text=label).pack(anchor="w", padx=25, pady=(8, 0))
+
+        fila = ctk.CTkFrame(card, fg_color="transparent")
+        fila.pack(fill="x", padx=20)
+
+        entry = ctk.CTkEntry(
+            fila,
+            textvariable=var,
+            height=40,
+            corner_radius=10,
+            state="readonly",
+        )
+        entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+        desbloqueado = {"valor": False}
+
+        def alternar_edicion():
+            if desbloqueado["valor"]:
+                entry.configure(state="readonly")
+                boton.configure(text="Editar")
+                desbloqueado["valor"] = False
+                return
+
+            clave = simpledialog.askstring(
+                "Autorizacion requerida",
+                f"Ingresa la contrasena para modificar {label.lower()}:",
+                show="*",
+                parent=win,
+            )
+            if clave is None:
+                return
+            if not _validar_edicion_direccion(clave, cliente.get("id"), campo):
+                messagebox.showerror(
+                    "Autorizacion",
+                    "Contrasena incorrecta.",
+                    parent=win,
+                )
+                return
+
+            entry.configure(state="normal")
+            entry.focus_set()
+            entry.select_range(0, "end")
+            boton.configure(text="Listo")
+            desbloqueado["valor"] = True
+
+        boton = ctk.CTkButton(
+            fila,
+            text="Editar",
+            width=78,
+            height=40,
+            corner_radius=10,
+            fg_color="#475569",
+            hover_color="#334155",
+            command=alternar_edicion,
+        )
+        boton.pack(side="right")
+
     # =====================================================
     # 🔵 DATOS PERSONALES
     # =====================================================
@@ -208,9 +285,13 @@ def editar_cliente_directo(cliente, parent, on_guardar=None):
     ).pack(fill="x")
 
     input("Código Postal", cp_var)
-    input("Estado", estado_var, True)
-    input("Municipio", municipio_var, True)
-    input("Colonia", colonia_var)
+    variables_direccion = {
+        "estado": estado_var,
+        "municipio": municipio_var,
+        "colonia": colonia_var,
+    }
+    for etiqueta, campo in CAMPOS_DIRECCION_CP_PROTEGIDOS:
+        input_direccion_protegido(etiqueta, variables_direccion[campo], campo)
     input("Referencia", ref_var)
 
     # =====================================================

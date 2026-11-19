@@ -6164,6 +6164,7 @@ def api_reportes_estadisticas_almacen():
             order_sql = f"ORDER BY {', '.join(order_cols)}" if order_cols else ""
             productos = conn.execute(f"""
                 SELECT
+                    {"p.id" if "id" in prod_cols else "NULL"} AS producto_id,
                     {"p.marca" if "marca" in prod_cols else "NULL"} AS marca,
                     {"p.hilo" if "hilo" in prod_cols else "NULL"} AS hilo,
                     {"p.color" if "color" in prod_cols else "NULL"} AS color,
@@ -6233,6 +6234,7 @@ def api_reportes_estadisticas_almacen():
             promedio_7 = venta["vendidos_7"] / 7
             constante = max(promedio_periodo, promedio_30, promedio_7)
             filas.append({
+                "producto_id": data.get("producto_id"),
                 "marca": data.get("marca") or "",
                 "hilo": data.get("hilo") or "",
                 "color": data.get("color") or "",

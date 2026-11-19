@@ -1051,13 +1051,16 @@ def editar_celda(columna, campo):
             return
 
         valores = item_data["values"]
-        hilo = valores[0]
-        color = valores[1]
-        codigo = str(valores[2])
+        # Tk convierte automaticamente textos numericos de Treeview a int.
+        # Las claves del producto son texto en PostgreSQL, incluso cuando el
+        # color o el codigo contienen solo digitos.
+        hilo = str(valores[0] or "").strip()
+        color = str(valores[1] or "").strip()
+        codigo = str(valores[2] or "").strip()
 
         parent_hilo = tabla.parent(item)
         parent_marca = tabla.parent(parent_hilo)
-        marca = tabla.item(parent_marca)["text"]
+        marca = str(tabla.item(parent_marca)["text"] or "").strip()
 
         if _modo_api():
             producto_base = _productos_tabla.get(item) or {}
@@ -1140,133 +1143,143 @@ def editar_celda(columna, campo):
             editor_activo = None
             return
 
-        conn = get_conn()
-        anterior = conn.execute("""
-            SELECT * FROM productos
-            WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-        """, (marca, hilo, codigo, color)).fetchone()
-
-        if campo == "stock":
-            try:
-                nuevo_valor = int(nuevo_valor)
-            except Exception:
-                conn.close()
-                messagebox.showerror("Error", "Stock inválido")
-                return
-
-            estado = "OK" if nuevo_valor >= STOCK_MINIMO else "RESURTIR"
-            conn.execute("""
-                UPDATE productos
-                SET stock=%s, estado=%s
+        conn = None
+        try:
+            conn = get_conn()
+            anterior = conn.execute("""
+                SELECT * FROM productos
                 WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-            """, (nuevo_valor, estado, marca, hilo, codigo, color))
+            """, (marca, hilo, codigo, color)).fetchone()
 
-            stock_anterior = int(anterior.get("stock") or 0) if anterior else None
-            registrar_movimiento(
-                "AJUSTE_STOCK",
-                marca=marca,
-                hilo=hilo,
-                color=color,
-                codigo=codigo,
-                stock_anterior=stock_anterior,
-                stock_nuevo=nuevo_valor,
-                cantidad=(nuevo_valor - stock_anterior) if stock_anterior is not None else 0,
-                campo="stock",
-                valor_anterior=stock_anterior,
-                valor_nuevo=nuevo_valor,
-                motivo="Edición manual de stock",
-                conn=conn
-            )
-        else:
-            if campo == "color":
-                nuevo_valor = str(nuevo_valor).strip().upper()
-                if not nuevo_valor:
-                    conn.close()
-                    messagebox.showerror("Error", "Color inválido")
-                    return
-
-                existe = conn.execute("""
-                    SELECT id FROM productos
-                    WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-                """, (marca, hilo, codigo, nuevo_valor)).fetchone()
-
-                if existe and nuevo_valor != color:
-                    conn.close()
-                    messagebox.showerror(
-                        "No se puede renombrar",
-                        "Ya existe un producto con esa misma marca, hilo, código y color."
-                    )
-                    return
-
-                conn.execute("""
-                    UPDATE productos
-                    SET color=%s
-                    WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-                """, (nuevo_valor, marca, hilo, codigo, color))
-
-            elif campo == "precio":
+            if campo == "stock":
                 try:
-                    nuevo_valor = float(nuevo_valor)
+                    nuevo_valor = int(nuevo_valor)
                 except Exception:
-                    conn.close()
-                    messagebox.showerror("Error", "Precio inválido")
+                    messagebox.showerror("Error", "Stock inválido")
                     return
+
+                estado = "OK" if nuevo_valor >= STOCK_MINIMO else "RESURTIR"
                 conn.execute("""
                     UPDATE productos
-                    SET precio=%s
+                    SET stock=%s, estado=%s
                     WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-                """, (nuevo_valor, marca, hilo, codigo, color))
+                """, (nuevo_valor, estado, marca, hilo, codigo, color))
 
-            elif campo == "costo_neto":
+                stock_anterior = int(anterior.get("stock") or 0) if anterior else None
+                registrar_movimiento(
+                    "AJUSTE_STOCK",
+                    marca=marca,
+                    hilo=hilo,
+                    color=color,
+                    codigo=codigo,
+                    stock_anterior=stock_anterior,
+                    stock_nuevo=nuevo_valor,
+                    cantidad=(nuevo_valor - stock_anterior) if stock_anterior is not None else 0,
+                    campo="stock",
+                    valor_anterior=stock_anterior,
+                    valor_nuevo=nuevo_valor,
+                    motivo="Edición manual de stock",
+                    conn=conn
+                )
+            else:
+                if campo == "color":
+                    nuevo_valor = str(nuevo_valor).strip().upper()
+                    if not nuevo_valor:
+                        messagebox.showerror("Error", "Color inválido")
+                        return
+
+                    existe = conn.execute("""
+                        SELECT id FROM productos
+                        WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
+                    """, (marca, hilo, codigo, nuevo_valor)).fetchone()
+
+                    if existe and nuevo_valor != color:
+                        messagebox.showerror(
+                            "No se puede renombrar",
+                            "Ya existe un producto con esa misma marca, hilo, código y color."
+                        )
+                        return
+
+                    conn.execute("""
+                        UPDATE productos
+                        SET color=%s
+                        WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
+                    """, (nuevo_valor, marca, hilo, codigo, color))
+
+                elif campo == "precio":
+                    try:
+                        nuevo_valor = float(nuevo_valor)
+                    except Exception:
+                        messagebox.showerror("Error", "Precio inválido")
+                        return
+                    conn.execute("""
+                        UPDATE productos
+                        SET precio=%s
+                        WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
+                    """, (nuevo_valor, marca, hilo, codigo, color))
+
+                elif campo == "costo_neto":
+                    try:
+                        nuevo_valor = float(str(nuevo_valor).replace("$", "").replace(",", "."))
+                    except Exception:
+                        messagebox.showerror("Error", "Costo inválido")
+                        return
+                    conn.execute("""
+                        UPDATE productos
+                        SET costo_neto=%s
+                        WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
+                    """, (nuevo_valor, marca, hilo, codigo, color))
+
+                elif campo == "volumetrico":
+                    try:
+                        nuevo_valor = float(str(nuevo_valor).replace(",", "."))
+                    except Exception:
+                        messagebox.showerror("Error", "Volumétrico inválido")
+                        return
+                    conn.execute("""
+                        UPDATE productos
+                        SET volumetrico=%s
+                        WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
+                    """, (nuevo_valor, marca, hilo, codigo, color))
+
+                elif campo == "codigo_barras":
+                    conn.execute("""
+                        UPDATE productos
+                        SET codigo_barras=%s
+                        WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
+                    """, (nuevo_valor, marca, hilo, codigo, color))
+
+                registrar_movimiento(
+                    "CAMBIO_DATO",
+                    marca=marca,
+                    hilo=hilo,
+                    color=color,
+                    codigo=codigo,
+                    stock_anterior=anterior.get("stock") if anterior else None,
+                    stock_nuevo=anterior.get("stock") if anterior else None,
+                    campo=campo,
+                    valor_anterior=anterior.get(campo) if anterior and campo in anterior else None,
+                    valor_nuevo=nuevo_valor,
+                    motivo=f"Edición manual de {campo}",
+                    conn=conn
+                )
+
+            conn.commit()
+        except Exception as exc:
+            if conn is not None:
                 try:
-                    nuevo_valor = float(str(nuevo_valor).replace("$", "").replace(",", "."))
+                    conn.rollback()
                 except Exception:
-                    conn.close()
-                    messagebox.showerror("Error", "Costo inválido")
-                    return
-                conn.execute("""
-                    UPDATE productos
-                    SET costo_neto=%s
-                    WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-                """, (nuevo_valor, marca, hilo, codigo, color))
-
-            elif campo == "volumetrico":
+                    pass
+            messagebox.showerror("No se pudo guardar", f"No se pudo actualizar el producto:\n{exc}")
+            return
+        finally:
+            if conn is not None:
                 try:
-                    nuevo_valor = float(str(nuevo_valor).replace(",", "."))
-                except Exception:
                     conn.close()
-                    messagebox.showerror("Error", "Volumétrico inválido")
-                    return
-                conn.execute("""
-                    UPDATE productos
-                    SET volumetrico=%s
-                    WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-                """, (nuevo_valor, marca, hilo, codigo, color))
+                except Exception:
+                    pass
 
-            elif campo == "codigo_barras":
-                conn.execute("""
-                    UPDATE productos
-                    SET codigo_barras=%s
-                    WHERE marca=%s AND hilo=%s AND codigo=%s AND color=%s
-                """, (nuevo_valor, marca, hilo, codigo, color))
-
-            registrar_movimiento(
-                "CAMBIO_DATO",
-                marca=marca,
-                hilo=hilo,
-                color=color,
-                codigo=codigo,
-                stock_anterior=anterior.get("stock") if anterior else None,
-                stock_nuevo=anterior.get("stock") if anterior else None,
-                campo=campo,
-                valor_anterior=anterior.get(campo) if anterior and campo in anterior else None,
-                valor_nuevo=nuevo_valor,
-                motivo=f"Edición manual de {campo}",
-                conn=conn
-            )
-
-        conn.commit()
-        conn.close()
         refrescar_tabla()
         set_status(f"Campo actualizado: {campo}")
         entry.destroy()
@@ -2391,6 +2404,7 @@ def cargar_estadisticas_ventas(marca=None, dias=DIAS_ANALISIS_COMPRA):
             dias_cobertura = None
 
         resultado.append({
+            "producto_id": p.get("id"),
             "marca": p.get("marca") or "",
             "hilo": p.get("hilo") or "",
             "color": p.get("color") or "",
@@ -2953,7 +2967,7 @@ def ver_estadisticas_ventas():
 
 
 
-def generar_lista_compra():
+def _generar_lista_compra_legacy():
     marca_inicial = (combo_marca.get().strip().upper() if combo_marca is not None else "")
     win, body = _crear_ventana_reporte(
         "Qué comprar por ventas",
@@ -3206,6 +3220,25 @@ def generar_lista_compra():
     presupuesto_entry.bind("<Return>", lambda e: cargar())
 
     cargar()
+
+
+def generar_lista_compra():
+    """Abre el preparador moderno sin cambiar el algoritmo de reposición existente."""
+    try:
+        from hilorama_desktop.ui.que_comprar_view import abrir_que_comprar
+
+        return abrir_que_comprar(
+            root,
+            cargar_recomendaciones=construir_recomendacion_compra,
+            cargar_catalogo=obtener_productos,
+        )
+    except Exception as exc:
+        messagebox.showerror(
+            "No se pudo abrir ¿Qué comprar?",
+            f"No se pudo iniciar el preparador de compra:\n{exc}",
+            parent=root,
+        )
+        return None
 
 
 def crear_card(parent, titulo, valor_inicial="0", accent="#2F6FED", ancho=205):

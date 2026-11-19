@@ -2,6 +2,7 @@ customtkinter
 tkinterdnd2
 Pillow
 reportlab
+openpyxl
 pytesseract
 python-barcode
 qrcode

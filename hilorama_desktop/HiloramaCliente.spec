@@ -68,6 +68,7 @@ for package in (
     "tkinterdnd2",
     "PIL",
     "reportlab",
+    "openpyxl",
     "pytesseract",
     "barcode",
     "qrcode",
