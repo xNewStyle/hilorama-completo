@@ -53,7 +53,7 @@ def validar_token(req):
 
         with get_conn() as conn:
             row = conn.execute("""
-                SELECT id, rol
+                SELECT id, rol, usuario, to_jsonb(empacadores)->>'cliente_sistema_id' AS negocio
                 FROM empacadores
                 WHERE id=%s AND activo=TRUE
             """,(empacador_id,)).fetchone()
@@ -64,7 +64,9 @@ def validar_token(req):
 
         return {
             "empacador_id": row["id"],
-            "rol": row["rol"]
+            "rol": row["rol"],
+            "usuario": row["usuario"],
+            "cliente_id": int(row["negocio"]) if row.get("negocio") else None,
         }
 
     except:
@@ -94,6 +96,7 @@ def evaluar_estado_nota(nota):
 
 from database.connection import get_conn
 try:
+    from hilorama_backend.services import empaque_manual
     from hilorama_backend.services.productos_service import (
         listar_hilos,
         listar_marcas,
@@ -106,6 +109,7 @@ try:
         resumen_almacen,
     )
 except ImportError:
+    from services import empaque_manual
     from services.productos_service import (
         listar_hilos,
         listar_marcas,
@@ -2935,11 +2939,12 @@ def _cantidades_movimiento_nota_api(conn, nota_id, auth, tipos, *, solo_positivo
 
 
 def _cantidades_salida_nota_api(conn, nota_id, auth):
+    # Una corrección de material de NOTA puede ser salida o devolución, según su signo.
     return _cantidades_movimiento_nota_api(
         conn,
         nota_id,
         auth,
-        {"VENTA", "SALIDA_STOCK", "SALIDA_STOCK_API"},
+        {"VENTA", "SALIDA_STOCK", "SALIDA_STOCK_API", "CORRECCION"},
         solo_negativos=True,
     )
 
@@ -2949,7 +2954,7 @@ def _cantidades_reintegradas_nota_api(conn, nota_id, auth):
         conn,
         nota_id,
         auth,
-        {"CANCELACION_VENTA", "DEVOLUCION", "DEVOLUCION_POR_ANULACION", "STOCK_RESTABLECIDO_NOTA_PAGADA"},
+        {"CANCELACION_VENTA", "DEVOLUCION", "DEVOLUCION_POR_ANULACION", "STOCK_RESTABLECIDO_NOTA_PAGADA", "CORRECCION"},
         solo_positivos=True,
     )
 
@@ -3509,14 +3514,17 @@ def _agregar_observacion_nota_api(conn, nota_id, detalle):
     conn.execute(f"UPDATE notas SET {campo_notas}=%s WHERE id=%s", (nuevo, nota_id))
 
 
-def _ajustar_stock_items_pagados_api(conn, nota_id, items_originales, items_nuevos, auth, motivo):
+def _ajustar_stock_items_pagados_api(conn, nota_id, items_originales, items_nuevos, auth, motivo,
+                                     *, edicion_empaque=None, autorizar_stock=False):
     grupos_originales = _agrupar_items_ajuste_api(conn, items_originales, bloquear=True)
     grupos_nuevos = _agrupar_items_ajuste_api(conn, items_nuevos, bloquear=True)
     claves = set(grupos_originales.keys()) | set(grupos_nuevos.keys())
     movimientos = []
     afectados = []
+    ajustes = []
+    operacion = "ajuste_empaque" if edicion_empaque else "ajuste_admin_nota_pagada"
 
-    for clave in claves:
+    for clave in sorted(claves):
         anterior = grupos_originales.get(clave, {})
         nuevo = grupos_nuevos.get(clave, {})
         cantidad_anterior = int(anterior.get("cantidad") or 0)
@@ -3531,9 +3539,13 @@ def _ajustar_stock_items_pagados_api(conn, nota_id, items_originales, items_nuev
             raise ValueError(
                 f"No se pudo localizar el producto {item_base.get('marca')} {item_base.get('hilo')} {item_base.get('codigo')} para ajustar stock."
             )
+        if edicion_empaque and _producto_ya_anulado_api(producto):
+            raise empaque_manual.ErrorEmpaque("El producto ya no está activo. Revisa el material en Almacén.", 409)
         if not _producto_inventariable_api(producto):
             continue
 
+        if edicion_empaque and producto.get("stock") is None:
+            raise InventarioNoComprobadoError()
         stock_anterior = int(producto.get("stock") or 0)
         stock_nuevo = stock_anterior - diferencia
         if diferencia > 0:
@@ -3550,12 +3562,20 @@ def _ajustar_stock_items_pagados_api(conn, nota_id, items_originales, items_nuev
                     "estado": "STOCK INSUFICIENTE" if faltante else "STOCK BAJO",
                 })
 
+        ajustes.append((producto, item_base, cantidad_anterior, cantidad_nueva, stock_anterior, stock_nuevo))
+
+    if afectados and edicion_empaque and not autorizar_stock:
+        raise StockAutorizacionRequerida(afectados)
+    for producto, item_base, cantidad_anterior, cantidad_nueva, stock_anterior, stock_nuevo in ajustes:
+        diferencia = cantidad_nueva - cantidad_anterior
         detalle = (
             f"{motivo}. nota={nota_id}; cantidad_anterior={cantidad_anterior}; "
             f"cantidad_nueva={cantidad_nueva}; diferencia={diferencia}"
         )
         identificador_producto = producto.get("id") or item_base.get("codigo") or "sin_producto"
-        _cambiar_stock_con_movimiento_api(
+        clave_movimiento = (f"CORRECCION:EMPAQUE:{edicion_empaque}:{identificador_producto}" if edicion_empaque
+                            else f"CORRECCION:NOTA:{nota_id}:{identificador_producto}:{cantidad_anterior}:{cantidad_nueva}")
+        resultado = _cambiar_stock_con_movimiento_api(
             conn,
             auth,
             producto,
@@ -3564,9 +3584,11 @@ def _ajustar_stock_items_pagados_api(conn, nota_id, items_originales, items_nuev
             motivo=detalle,
             referencia_tipo="NOTA",
             referencia_id=nota_id,
-            idempotency_key=f"CORRECCION:NOTA:{nota_id}:{identificador_producto}:{cantidad_anterior}:{cantidad_nueva}",
-            metadata={"operacion": "ajuste_admin_nota_pagada", "cantidad_anterior": cantidad_anterior, "cantidad_nueva": cantidad_nueva},
+            idempotency_key=clave_movimiento,
+            metadata={"operacion": operacion, "cantidad_anterior": cantidad_anterior, "cantidad_nueva": cantidad_nueva},
         )
+        if edicion_empaque and not resultado.get("creado"):
+            raise empaque_manual.ErrorEmpaque("Este ajuste ya se registró. Vuelve a consultar la nota.", 409)
         movimientos.append({
             "codigo": item_base.get("codigo") or producto.get("codigo") or "",
             "marca": item_base.get("marca") or producto.get("marca") or "",
@@ -3581,7 +3603,7 @@ def _ajustar_stock_items_pagados_api(conn, nota_id, items_originales, items_nuev
         })
 
     if afectados:
-        _registrar_autorizacion_stock_api(conn, nota_id, afectados, "ajuste_admin_nota_pagada", auth)
+        _registrar_autorizacion_stock_api(conn, nota_id, afectados, operacion, auth)
     return movimientos, afectados
 
 
@@ -7333,6 +7355,140 @@ def api_notas_desasignar_empacador():
 # =========================
 # NOTAS PAGADAS (EMPACADOR)
 # =========================
+_CIERRES_EMPAQUE = {"COMPLETA", "ENVIADO", "ENVIADA", "ARCHIVADA", "FINALIZADA", "CERRADA"}
+
+
+def _detalle_empaque_manual(nota, items):
+    estado = _normalizar_estado_pago_api(nota.get("estado"))
+    pagada = estado in ESTADOS_NOTA_PAGADA_API | _CIERRES_EMPAQUE
+    editable = pagada or estado in ESTADOS_COTIZACION_NO_PAGABLE | {"VENTA", "VENTA_PENDIENTE"}
+    envio = _precio_envio_api(_normalizar_nota_api(nota))
+    return {
+        "id": nota["id"], "cliente": nota.get("cliente_nombre") or "",
+        "estado": nota.get("estado"), "revision": nota["revision"],
+        "editable": editable, "pagada": pagada, "cerrada": estado in _CIERRES_EMPAQUE,
+        "ajusta_inventario": pagada or bool(nota.get("salida_movil")),
+        "envio_centavos": empaque_manual.centavos(envio),
+        "productos": [
+            {**empaque_manual.material(i), "item_id": i["id"], "producto_id": i["producto_id"],
+             "codigo_barras": i["codigo_barras"], "cantidad": int(i["cantidad"]),
+             "empacadas": int(i["empacadas"] or 0), "precio_centavos": empaque_manual.centavos(i["precio"])}
+            for i in items
+        ],
+    }
+
+
+def _auditar_empaque(conn, auth, nota, accion, datos, anteriores=None):
+    usuario = auth["usuario"]
+    # empacadores.id no es usuarios_sistema.id. Mantener al actor en el historial de empaque.
+    registro = _registrar_auditoria_general_api(
+        conn, auth, accion, "empaque", entidad_tipo="nota", entidad_id=nota["id"],
+        descripcion=f"{usuario} · {accion.replace('_', ' ').lower()}",
+        datos_anteriores=anteriores,
+        datos_nuevos={**datos, "empacador_id": auth["empacador_id"], "usuario": usuario,
+                      "estado": nota["estado"]},
+    )
+    if not registro:
+        raise empaque_manual.ErrorEmpaque("El historial no está disponible. No se guardó ningún cambio.", 503)
+
+
+def _guardar_material_empaque(conn, auth, nota, originales, detalle, data, edicion_id):
+    if data.get("confirmar") is not True:
+        raise empaque_manual.ErrorEmpaque("Confirma los cambios antes de guardar.")
+    nuevos, cambios = empaque_manual.preparar(
+        conn, _columnas_tabla_api, auth, originales, data.get("cambios"), detalle["cerrada"]
+    )
+    anterior, nuevo = [
+        sum(Decimal(str(i["precio"])) * int(i["cantidad"]) for i in lineas)
+        for lineas in (originales, nuevos)
+    ]
+    diferencia = nuevo - anterior
+    if (type(data.get("diferencia_centavos")) is not int
+            or data["diferencia_centavos"] != empaque_manual.centavos(diferencia)):
+        raise empaque_manual.ErrorEmpaque("El importe cambió. Vuelve a consultar la nota.", 409)
+    if detalle["ajusta_inventario"]:
+        _ajustar_stock_items_pagados_api(
+            conn, nota["id"], originales, nuevos, auth, "Cambio de material en empaque",
+            edicion_empaque=edicion_id,
+            autorizar_stock=_clave_stock_autorizada_api({"autorizacion_stock": data.get("autorizacion_stock")}),
+        )
+        if diferencia and detalle["pagada"]:
+            _agregar_observacion_nota_api(
+                conn, nota["id"],
+                f"Material modificado por {auth['usuario']} en empaque. "
+                f"Diferencia: ${diferencia:+.2f}. Revisar contra el pago registrado.",
+            )
+    # Desktop guarda el subtotal; el móvil también puede incluir el envío en notas.total.
+    envio = Decimal(detalle["envio_centavos"]) / 100
+    incluye_envio = envio and empaque_manual.centavos(nota.get("total")) == empaque_manual.centavos(anterior + envio)
+    empaque_manual.persistir(conn, nota["id"], originales, nuevos, nuevo + envio if incluye_envio else nuevo)
+    _auditar_empaque(conn, auth, nota, "EMPAQUE_MATERIAL_MODIFICADO", {
+        "edicion_id": edicion_id, "cambios": cambios, "subtotal": nuevo,
+        "diferencia": diferencia, "ajuste_inventario": detalle["ajusta_inventario"],
+    }, anteriores={"subtotal": anterior, "estado": nota["estado"]})
+
+
+@app.route("/empaque/notas/<folio>", methods=["GET"], defaults={"accion": "consultar"})
+@app.route("/empaque/notas/<folio>/autorizar", methods=["POST"], defaults={"accion": "autorizar"})
+@app.route("/empaque/notas/<folio>/productos", methods=["POST"], defaults={"accion": "productos"})
+@app.route("/empaque/notas/<folio>/cancelar", methods=["POST"], defaults={"accion": "cancelar"})
+@app.route("/empaque/notas/<folio>/guardar", methods=["POST"], defaults={"accion": "guardar"})
+def nota_manual_empaque(folio, accion):
+    auth = validar_token(request)
+    if not auth:
+        return jsonify(error="Vuelve a iniciar sesión."), 401
+    if str(auth.get("rol") or "").upper() not in {"EMPACADOR", "ADMIN"}:
+        return jsonify(error="Acceso exclusivo de empaque."), 403
+    data = _body_json()
+    if not isinstance(data, dict):
+        return jsonify(error="Solicitud inválida."), 400
+    try:
+        if accion == "autorizar":
+            empaque_manual.validar_clave(data.get("password"))
+        with get_conn() as conn:
+            nota, items = empaque_manual.leer_nota(
+                conn, folio, auth, _columnas_tabla_api, bloquear=accion in {"autorizar", "guardar", "cancelar"}
+            )
+            detalle = _detalle_empaque_manual(nota, items)
+            if accion == "consultar":
+                return jsonify(nota=detalle)
+            if not detalle["editable"]:
+                raise empaque_manual.ErrorEmpaque("Esta nota es solo de consulta.", 409)
+            if not detalle["pagada"] and _nota_pago_ya_aplicado_api(conn, nota):
+                raise empaque_manual.ErrorEmpaque("Hay un pago que no coincide con el estado. Revisa la nota en Ventas.", 409)
+            if "producto_id" not in _columnas_tabla_api(conn, "items"):
+                raise empaque_manual.ErrorEmpaque("El esquema no admite ajustes seguros de material.", 409)
+            if any(i["cantidad"] != int(i["cantidad"]) or i["precio"] is None for i in items):
+                raise empaque_manual.ErrorEmpaque("Revisa las cantidades y precios originales en Ventas.", 409)
+            auth["cliente_id"] = empaque_manual.empresa_para_ajuste(conn, nota["id"], auth)
+            sesion = request.headers.get("Authorization", "")
+            if accion == "autorizar":
+                if data.get("revision") != nota["revision"]:
+                    raise empaque_manual.ErrorEmpaque("La nota cambió. Vuelve a consultarla.", 409)
+                permiso = secrets.token_urlsafe(32)
+                _auditar_empaque(conn, auth, nota, "EMPAQUE_EDICION_INICIADA", {
+                    "revision": nota["revision"], "huella": empaque_manual.huella(permiso, sesion),
+                })
+                return jsonify(permiso=permiso)
+            edicion_id = empaque_manual.verificar_permiso(conn, nota, auth, data.get("permiso"), sesion)
+            if accion == "cancelar":
+                _auditar_empaque(conn, auth, nota, "EMPAQUE_EDICION_CANCELADA", {"edicion_id": edicion_id})
+                return jsonify(ok=True)
+            if accion == "productos":
+                productos = empaque_manual.catalogo(conn, _columnas_tabla_api, auth, buscar=data.get("q"))
+                return jsonify(productos=[empaque_manual.producto_publico(p) for p in productos.values()])
+            _guardar_material_empaque(conn, auth, nota, items, detalle, data, edicion_id)
+            nota, items = empaque_manual.leer_nota(conn, nota["id"], auth, _columnas_tabla_api)
+            return jsonify(ok=True, nota=_detalle_empaque_manual(nota, items))
+    except empaque_manual.ErrorEmpaque as exc:
+        return jsonify(error=str(exc)), exc.status
+    except (StockAutorizacionRequerida, InventarioNoComprobadoError) as exc:
+        return _respuesta_error_nota_api(exc)
+    except Exception as exc:
+        app.logger.error("Error de empaque en %s: %s", accion, type(exc).__name__)
+        return jsonify(error="No se pudo procesar la nota. Vuelve a consultarla."), 500
+
+
 @app.route("/notas-pagadas", methods=["GET"])
 def notas_pagadas():
 

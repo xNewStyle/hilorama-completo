@@ -1,0 +1,73 @@
+.buscar-nota-manual, .nota-manual button, .nota-manual input {
+  font: inherit;
+  min-height: 44px;
+  padding: 9px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--linea, #cbd5e1);
+  border-radius: 8px;
+}
+.buscar-nota-manual, .nota-manual .primario {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: white;
+  font-weight: 600;
+}
+.buscar-nota-manual { width: 100%; margin-bottom: 18px; cursor: pointer; }
+.nota-manual {
+  --papel: white;
+  --tinta: #111827;
+  --suave: #475569;
+  --linea: #cbd5e1;
+  --azul: #1d4ed8;
+  background: var(--papel);
+  color: var(--tinta);
+  min-height: 100vh;
+  padding: 0 16px 18px;
+  line-height: 1.4;
+}
+.nota-manual.oscuro {
+  --papel: #111827;
+  --tinta: #f9fafb;
+  --suave: #cbd5e1;
+  --linea: #475569;
+  --azul: #93c5fd;
+}
+.nota-manual fieldset { border: 0; padding: 0; max-width: 528px; margin: auto; min-width: 0; }
+.nota-manual h2 { font-size: 21px; margin: 8px 0 14px; overflow-wrap: anywhere; }
+.nota-manual h3 { font-size: 17px; margin: 14px 0 6px; }
+.nota-manual small { font-size: 14px; color: var(--suave); }
+.nota-manual input { width: 100%; min-width: 0; color: var(--tinta); background: var(--papel); }
+.nota-manual button { background: var(--papel); color: var(--tinta); font-weight: 600; cursor: pointer; }
+.nota-manual button:disabled { opacity: .55; cursor: default; }
+.nota-manual button:focus-visible, .nota-manual input:focus-visible { outline: 3px solid #60a5fa; }
+.nota-manual .nm-volver { padding-left: 0; color: var(--azul); border: 0; }
+.nm-buscar, .nm-contador, .nm-acciones, .nm-linea, .nm-cabecera > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nm-buscar, .nm-contador, .nm-acciones { margin-top: 10px; }
+.nm-cabecera { border-bottom: 1px solid var(--linea); padding: 18px 0 12px; }
+.nm-cabecera span { background: #dbeafe; color: #1e40af; font-size: 13px; font-weight: 700; padding: 4px 7px; border-radius: 5px; }
+.nota-manual .nm-modificar { width: 100%; color: var(--azul); margin: 14px 0 4px; }
+.nm-clave { margin: 16px 0; }
+.nm-clave input { margin-top: 6px; }
+.nota-manual article, .nm-cambio { padding: 14px 0; border-bottom: 1px solid var(--linea); overflow-wrap: anywhere; }
+.nm-contador button { flex: 1; min-width: 44px; font-size: 21px; }
+.nm-contador input, .nm-contador b { width: 76px; font-weight: 700; text-align: center; }
+.nm-contador .nm-quitar { flex: none; font-size: 14px; background: #fff1f2; border: none; color: #9f1239; }
+.nm-acciones button { flex: 1; font-size: 15px; padding: 10px 6px; }
+.nm-resultados { max-height: 42vh; overflow: auto; margin-top: 8px; }
+.nm-resultados button { text-align: left; width: 100%; margin: 3px 0; }
+.nm-resultados b { display: inline-block; color: var(--azul); }
+.nm-error, .nm-ok, .nm-aviso { border-radius: 6px; margin: 12px 0; padding: 12px; }
+.nm-error { background: #fff1f2; color: #9f1239; }
+.nm-ok, .nota-manual .nm-completo { background: #dcfce7; color: #14532d; padding: 12px; }
+.nm-completo small { color: #166534; }
+.nm-aviso { background: #fef3c7; color: #78350f; }
+.nm-cambio b { flex-shrink: 0; }
+.nota-manual footer {
+  position: sticky; bottom: 0; border-top: 1px solid var(--linea);
+  padding: 12px 0 max(12px, env(safe-area-inset-bottom)); background: var(--papel);
+}

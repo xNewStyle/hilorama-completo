@@ -7,6 +7,7 @@ import os
 import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 try:
@@ -53,17 +54,38 @@ def clave_producto(producto):
     return "producto:" + "|".join(partes)
 
 
-def preparar_recomendaciones(recomendaciones, presupuesto=0, exclusiones=None, proveedor=""):
+def clave_linea(fila):
+    return json.dumps([_normalizar(fila.get(c)) for c in ("marca", "hilo")], ensure_ascii=False)
+
+
+def piezas_por_paquete(fila, presentaciones):
+    linea = clave_linea(fila)
+    base = 5 if (_normalizar(fila.get("marca")), _normalizar(fila.get("hilo"))) in {
+        ("ALIZE", "VELLUTO"), ("KARINA", "KOMFY MINI")
+    } else 0
+    return presentaciones.get(clave_producto(fila), presentaciones.get(linea, base))
+
+
+def aplicar_presentacion(fila, piezas):
+    """La demanda y el costo de catálogo son por pieza; el pedido es por paquetes."""
+    fila["piezas_por_paquete"] = piezas
+    fila["cantidad_sugerida"] = (fila["comprar"] + piezas - 1) // piezas if piezas else 0
+    fila["costo_paquete"] = (Decimal(str(fila["costo_unitario"])) * piezas).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+
+
+def preparar_recomendaciones(recomendaciones, presupuesto=None, exclusiones=None, proveedor="", presentaciones=None):
     """Normaliza filas y reparte el presupuesto sin modificar los datos originales."""
     filas = []
     for original in recomendaciones or []:
         fila = deepcopy(dict(original))
-        sugerida = _entero(fila.get("cantidad_sugerida", fila.get("comprar")))
+        necesidad = _entero(fila.get("comprar"))
         costo = max(0.0, _numero(fila.get("costo_unitario")))
         exclusion = exclusiones.coincidencia(fila, proveedor=proveedor) if exclusiones else None
         fila.update({
             "clave": clave_producto(fila),
-            "cantidad_sugerida": sugerida,
+            "comprar": necesidad,
             "cantidad_compra": 0,
             "costo_unitario": costo,
             "seleccionado": exclusion is None,
@@ -71,6 +93,7 @@ def preparar_recomendaciones(recomendaciones, presupuesto=0, exclusiones=None, p
             "exclusion": exclusion,
             "estado_compra": estado_disponibilidad(fila, exclusion),
         })
+        aplicar_presentacion(fila, piezas_por_paquete(fila, presentaciones or {}))
         filas.append(fila)
 
     filas.sort(key=lambda row: (
@@ -85,31 +108,36 @@ def preparar_recomendaciones(recomendaciones, presupuesto=0, exclusiones=None, p
     return filas
 
 
-def aplicar_presupuesto(filas, presupuesto=0, respetar_manuales=True):
+def aplicar_presupuesto(filas, presupuesto=None, respetar_manuales=True):
     """Asigna cantidades sugeridas por prioridad sin exceder el presupuesto."""
-    limite = max(0.0, _numero(presupuesto))
-    restante = limite
-    sin_limite = limite <= 0
+    sin_limite = presupuesto is None
+    restante = Decimal(str(presupuesto or 0))
 
     if respetar_manuales and not sin_limite:
         for fila in filas:
             if fila.get("edicion_manual") and fila.get("seleccionado") and not fila.get("exclusion"):
-                restante -= _entero(fila.get("cantidad_compra")) * _numero(fila.get("costo_unitario"))
-        restante = max(0.0, restante)
+                restante -= _entero(fila.get("cantidad_compra")) * fila["costo_paquete"]
+        restante = max(Decimal(0), restante)
 
     for fila in filas:
-        if fila.get("exclusion") or not fila.get("seleccionado"):
+        if fila.get("exclusion"):
+            fila["estado_compra"] = estado_disponibilidad(fila, fila["exclusion"])
             fila["cantidad_compra"] = 0
             continue
+        if not fila["piezas_por_paquete"] or not fila["costo_paquete"]:
+            fila["cantidad_compra"] = 0
+            fila["estado_compra"] = "Definir paquete" if not fila["piezas_por_paquete"] else "Sin costo registrado"
+            continue
+        if not fila.get("seleccionado"):
+            fila["cantidad_compra"] = 0
+            fila["estado_compra"] = "No incluido"
+            continue
         if respetar_manuales and fila.get("edicion_manual"):
+            fila["estado_compra"] = "Ajuste manual"
             continue
 
         sugerida = _entero(fila.get("cantidad_sugerida"))
-        costo = _numero(fila.get("costo_unitario"))
-        if costo <= 0:
-            fila["cantidad_compra"] = 0
-            fila["estado_compra"] = "Sin costo registrado"
-            continue
+        costo = fila["costo_paquete"]
         if sin_limite:
             cantidad = sugerida
         else:
@@ -146,23 +174,16 @@ def filtrar_recomendaciones(filas, marcas=None, hilos=None, busqueda="", mostrar
     return resultado
 
 
-def calcular_totales(filas, presupuesto=0):
-    elegidas = [
-        fila for fila in (filas or [])
-        if fila.get("seleccionado")
-        and not fila.get("exclusion")
-        and _entero(fila.get("cantidad_compra")) > 0
-    ]
-    piezas = sum(_entero(fila.get("cantidad_compra")) for fila in elegidas)
-    total = sum(
-        _entero(fila.get("cantidad_compra")) * _numero(fila.get("costo_unitario"))
-        for fila in elegidas
-    )
-    limite = max(0.0, _numero(presupuesto))
-    restante = limite - total if limite > 0 else None
+def calcular_totales(filas, presupuesto=None):
+    elegidas = seleccion_exportable(filas)
+    piezas = sum(fila["piezas_pedido"] for fila in elegidas)
+    total = sum(fila["subtotal"] for fila in elegidas)
+    limite = Decimal(str(presupuesto or 0))
+    restante = limite - total if presupuesto is not None else None
     return {
         "productos": len(elegidas),
         "piezas": piezas,
+        "paquetes": sum(fila["cantidad_compra"] for fila in elegidas),
         "total": round(total, 2),
         "presupuesto": round(limite, 2),
         "restante": round(restante, 2) if restante is not None else None,
@@ -174,11 +195,12 @@ def seleccion_exportable(filas):
     resultado = []
     for fila in filas or []:
         cantidad = _entero(fila.get("cantidad_compra"))
-        if not fila.get("seleccionado") or fila.get("exclusion") or cantidad <= 0:
+        if not fila.get("seleccionado") or fila.get("exclusion") or cantidad <= 0 or not fila["costo_paquete"]:
             continue
         copia = dict(fila)
         copia["cantidad_compra"] = cantidad
-        copia["subtotal"] = round(cantidad * _numero(fila.get("costo_unitario")), 2)
+        copia["piezas_pedido"] = cantidad * fila["piezas_por_paquete"]
+        copia["subtotal"] = cantidad * fila["costo_paquete"]
         resultado.append(copia)
     return resultado
 
@@ -200,9 +222,19 @@ class TemporaryExclusionStore:
     VERSION = 1
 
     def __init__(self, path=None, now_provider=None):
-        default_path = Path(get_session_file_path()).parent / "que_comprar_exclusiones.json"
-        self.path = Path(path) if path else default_path
+        self.path = Path(path) if path else Path(get_session_file_path()).with_name("que_comprar_exclusiones.json")
         self.now_provider = now_provider or (lambda: datetime.now(timezone.utc).astimezone())
+
+    def presentaciones(self):
+        return self._read().get("piezas_por_linea", {})
+
+    def guardar_presentacion(self, fila, piezas, solo_producto=False):
+        if type(piezas) is not int or piezas < 1:
+            raise ValueError("Indica un número entero de piezas mayor que cero.")
+        data = self._read()
+        clave = clave_producto(fila) if solo_producto else clave_linea(fila)
+        data.setdefault("piezas_por_linea", {})[clave] = piezas
+        self._write(data)
 
     def listar(self, incluir_inactivas=True):
         entries = self._read().get("exclusiones", [])

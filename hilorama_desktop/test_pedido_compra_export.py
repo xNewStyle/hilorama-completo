@@ -23,6 +23,10 @@ def _rows(count):
             "color": f"COLOR {index + 1}",
             "cantidad_compra": index % 5 + 1,
             "costo_unitario": 35.5 + index,
+            "piezas_por_paquete": 5,
+            "piezas_pedido": (index % 5 + 1) * 5,
+            "costo_paquete": (35.5 + index) * 5,
+            "subtotal": (index % 5 + 1) * (35.5 + index) * 5,
         }
         for index in range(count)
     ]
@@ -41,6 +45,7 @@ class PedidoCompraExportTest(unittest.TestCase):
                 self.assertGreater(path.stat().st_size, 1000)
                 self.assertEqual(path.read_bytes()[:4], b"%PDF")
                 self.assertEqual(result["productos"], count)
+                self.assertEqual(result["piezas"], 5 * result["paquetes"])
 
     def test_excel_real_con_filtros_y_formulas(self):
         try:
@@ -58,7 +63,10 @@ class PedidoCompraExportTest(unittest.TestCase):
             self.assertEqual(sheet["A1"].value, "HILORAMA")
             self.assertEqual(sheet["A2"].value, "PEDIDO DE MERCANCÍA")
             self.assertEqual(sheet.freeze_panes, "A8")
-            self.assertTrue(sheet.auto_filter.ref.startswith("A7:F"))
+            self.assertTrue(sheet.auto_filter.ref.startswith("A7:H"))
+            self.assertEqual(sheet["D7"].value, "Paquetes")
+            self.assertEqual(sheet["E8"].value, 177.5)
+            self.assertEqual(sheet["H8"].value, "=D8*G8")
             self.assertEqual(sheet["F8"].value, "=D8*E8")
             self.assertEqual(result["productos"], 4)
             workbook.close()

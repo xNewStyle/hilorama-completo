@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#0f766e">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon-192.png">
+  <script src="/static/empaque_manual.js" defer></script>
   <style>
     :root{
       --bg:#eef6f8;--card:#fff;--text:#0f172a;--muted:#64748b;--line:#dbe4ea;
@@ -174,9 +175,46 @@
       <div id="decisionesList" class="scroll-list" style="margin-top:8px"></div>
     </section>
 
-    <section id="viewEmpacador" class="card hidden"><h2>Empacador móvil</h2><input id="buscarEmpacador" placeholder="Folio, cliente, pedido"><div id="empacadorList" class="scroll-list"></div></section>
+    <section id="viewEmpacador" class="card hidden">
+      <h2>Empacador móvil</h2>
+      <button type="button" class="teal" id="buscarNotaManual" style="margin-bottom:12px">Buscar nota manualmente</button>
+      <input id="buscarEmpacador" placeholder="Folio, cliente, pedido">
+      <div id="empacadorList" class="scroll-list"></div>
+    </section>
   </main>
 </div>
+<dialog id="empaqueManual" aria-labelledby="emTitulo">
+  <div class="section-title"><h2 id="emTitulo">Buscar nota manualmente</h2><button id="emCerrar" class="light" aria-label="Cerrar consulta">×</button></div>
+  <fieldset>
+    <form id="emBuscar" class="note-title">
+      <input id="emFolio" autocomplete="off" placeholder="Número o folio" aria-label="Número de nota" required maxlength="64">
+      <button>Buscar</button>
+    </form>
+    <div id="emMensaje" role="status"></div>
+    <div id="emContenido"></div>
+  </fieldset>
+</dialog>
+<style>
+  #empaqueManual{color:var(--text);width:min(96vw,540px);max-width:96vw;max-height:92dvh;padding:15px;border:none;border-radius:16px;overscroll-behavior:contain}
+  #empaqueManual::backdrop{background:#0f172a80}
+  #empaqueManual [hidden]{display:none!important}
+  #empaqueManual fieldset{min-width:0;margin:0;border:0;padding:0}
+  #empaqueManual button,#empaqueManual input{min-width:0;min-height:44px;border-radius:10px;font-size:16px;padding:10px 8px}
+  #empaqueManual h2{margin:0;font-size:18px;overflow-wrap:anywhere}
+  #empaqueManual #emCerrar{width:44px;flex-shrink:0;font-size:20px}
+  #empaqueManual .section-title{gap:8px;margin:8px 0 12px;overflow-wrap:anywhere}
+  #empaqueManual .note-title{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  #empaqueManual .grid2{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #empaqueManual .fila-material{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+  #empaqueManual .qtybar{margin-top:8px;text-align:center}
+  #empaqueManual .editando{grid-template-columns:44px minmax(0,1fr) 44px auto}
+  #empaqueManual .acciones{position:sticky;bottom:-15px;background:white;padding:12px 0}
+  #empaqueManual .acciones button{font-size:14px}
+  #empaqueManual .resultados{max-height:32dvh;overflow-y:auto}
+  #empaqueManual .resultados button{text-align:left;margin-top:6px}
+  #empaqueManual .small{font-size:14px}
+  #emMensaje:not(:empty){margin:10px 0}
+</style>
 <div class="footer"><div class="footer-inner"><button id="tabNotas" onclick="showView('notas')">Notas</button><button id="tabCrear" class="green" onclick="startCrearNueva()">Crear</button><button id="tabAlmacen" class="secondary" onclick="showView('almacen')">Almacén</button><button id="tabDecisiones" class="orange" onclick="showView('decisiones')">IA 0</button><button id="tabEmpacador" class="orange" onclick="showView('empacador')">Empacar</button></div></div>
 <script>
 const $=id=>document.getElementById(id);

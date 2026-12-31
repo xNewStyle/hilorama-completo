@@ -52,7 +52,6 @@ export default function App() {
       });
 
       const data = await res.json();
-      console.log("LOGIN RESPONSE DEL BACKEND:", data);
 
       if (!res.ok) {
         setMensaje(data.error || "Error al iniciar sesión");
@@ -180,4 +179,3 @@ const styles = {
     color: "#DC2626",
   },
 };
-  

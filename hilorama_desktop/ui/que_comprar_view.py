@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import os
+import math
 import tkinter as tk
-from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from hilorama_desktop.services.compra_recomendaciones_service import (
     TemporaryExclusionStore,
     aplicar_presupuesto,
+    aplicar_presentacion,
+    piezas_por_paquete,
     calcular_totales,
     filtrar_recomendaciones,
     preparar_recomendaciones,
@@ -116,124 +117,93 @@ class QueComprarWindow(tk.Toplevel):
         self.title("Qué comprar · Hilorama")
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
-        width = min(1580, max(1120, screen_w - 90))
-        height = min(900, max(700, screen_h - 120))
+        width = min(1340, screen_w - 60)
+        height = min(820, screen_h - 110)
         self.geometry(f"{width}x{height}+25+35")
-        self.minsize(1080, 680)
+        self.minsize(min(width, 800), min(height, 480))
         self.configure(bg=PALE)
         self._build()
         self.after(30, self.actualizar_recomendaciones)
 
     def _build(self):
-        header = tk.Frame(self, bg=NAVY, height=72)
+        header = tk.Frame(self, bg=NAVY, padx=16, pady=9)
         header.pack(fill="x")
-        header.pack_propagate(False)
-        tk.Label(
-            header, text="¿Qué comprar?", bg=NAVY, fg="white",
-            font=("Segoe UI", 19, "bold"),
-        ).pack(anchor="w", padx=18, pady=(10, 0))
-        tk.Label(
-            header,
-            text="Prepara un pedido con ventas reales, presupuesto y disponibilidad del proveedor.",
-            bg=NAVY, fg="#D9E6F2", font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=18, pady=(0, 8))
+        tk.Label(header, text="Pedido por paquetes", bg=NAVY, fg="white",
+                 font=("Segoe UI", 15, "bold")).pack(side="left")
+        ttk.Button(header, text="Actualizar ventas", command=self.actualizar_recomendaciones).pack(side="right")
+        self.days_var = tk.StringVar(value="90")
+        days = ttk.Spinbox(header, from_=1, to=3650, textvariable=self.days_var, width=5)
+        days.pack(side="right", padx=(4, 12))
+        tk.Label(header, text="Historial (días)", bg=NAVY, fg="white").pack(side="right")
 
-        content = tk.Frame(self, bg=PALE)
-        content.pack(fill="both", expand=True, padx=12, pady=10)
+        content = ttk.Frame(self, padding=10)
+        content.pack(fill="both", expand=True)
         content.grid_rowconfigure(2, weight=1)
         content.grid_columnconfigure(0, weight=1)
-
-        filters = tk.Frame(content, bg="white", bd=1, relief="solid", padx=10, pady=8)
+        filters = tk.Frame(content, bg="white", padx=8, pady=6)
         filters.grid(row=0, column=0, sticky="ew")
-        for column in range(12):
-            filters.grid_columnconfigure(column, weight=1 if column in (2, 4, 6) else 0)
-
-        self.brand_filter = MultiSelectMenu(filters, "Marcas", self._render, width=20)
-        self.line_filter = MultiSelectMenu(filters, "Líneas", self._render, width=20)
+        filters.columnconfigure(2, weight=1)
         self.search_var = tk.StringVar()
         self.provider_var = tk.StringVar()
-        self.days_var = tk.StringVar(value="90")
         self.budget_var = tk.StringVar(value="10000")
-        self.show_excluded_var = tk.BooleanVar(value=True)
+        self.show_excluded_var = tk.BooleanVar(value=False)
+        self.brand_filter = MultiSelectMenu(filters, "Marcas", self._recalcular, width=15)
+        self.line_filter = MultiSelectMenu(filters, "Líneas", self._recalcular, width=17)
+        search = ttk.Entry(filters, textvariable=self.search_var, width=14)
+        provider = ttk.Entry(filters, textvariable=self.provider_var, width=16)
+        budget = ttk.Combobox(filters, textvariable=self.budget_var, width=11,
+                              values=("5000", "10000", "20000", "50000"))
+        for col, (caption, widget) in enumerate((
+            ("Marca", self.brand_filter), ("Línea", self.line_filter), ("Buscar tono o código", search),
+            ("Proveedor", provider), ("Presupuesto MXN", budget)
+        )):
+            self._label(filters, caption, 0, col)
+            widget.grid(row=1, column=col, sticky="ew", padx=(0, 8))
+        ttk.Button(filters, text="Aplicar", command=self.ajustar_presupuesto).grid(row=1, column=5)
 
-        self._label(filters, "Marcas", 0, 0)
-        self.brand_filter.grid(row=1, column=0, sticky="ew", padx=(0, 8))
-        self._label(filters, "Líneas / hilos", 0, 1)
-        self.line_filter.grid(row=1, column=1, sticky="ew", padx=(0, 8))
-        self._label(filters, "Buscar código, color o producto", 0, 2)
-        search = ttk.Entry(filters, textvariable=self.search_var)
-        search.grid(row=1, column=2, sticky="ew", padx=(0, 8))
-        self._label(filters, "Proveedor (opcional)", 0, 3)
-        provider = ttk.Entry(filters, textvariable=self.provider_var, width=18)
-        provider.grid(row=1, column=3, sticky="ew", padx=(0, 8))
-        self._label(filters, "Historial", 0, 4)
-        days = ttk.Spinbox(filters, from_=7, to=3650, textvariable=self.days_var, width=7)
-        days.grid(row=1, column=4, sticky="ew", padx=(0, 8))
-        self._label(filters, "Presupuesto", 0, 5)
-        budget = ttk.Combobox(
-            filters, textvariable=self.budget_var, width=13,
-            values=("5000", "10000", "20000", "50000"),
-        )
-        budget.grid(row=1, column=5, sticky="ew", padx=(0, 8))
-
-        ttk.Button(filters, text="Ajustar", command=self.ajustar_presupuesto).grid(
-            row=1, column=6, padx=(0, 6), sticky="ew"
-        )
-        tk.Button(
-            filters, text="Actualizar recomendaciones", command=self.actualizar_recomendaciones,
-            bg=BLUE, fg="white", activebackground="#2257C7", activeforeground="white",
-            relief="flat", padx=12, pady=5, cursor="hand2", font=("Segoe UI", 9, "bold"),
-        ).grid(row=1, column=7, columnspan=2, sticky="ew", padx=(0, 6))
-        ttk.Checkbutton(
-            filters, text="Mostrar excluidos", variable=self.show_excluded_var,
-            command=self._render,
-        ).grid(row=1, column=9, sticky="w")
-
-        actions = tk.Frame(content, bg=PALE)
-        actions.grid(row=1, column=0, sticky="ew", pady=(8, 8))
-        tk.Button(
-            actions, text="Seleccionar filtrados", command=lambda: self._seleccionar_filtrados(True),
-            bg="white", fg=NAVY, relief="solid", bd=1, padx=10, pady=5, cursor="hand2",
-        ).pack(side="left", padx=(0, 5))
-        tk.Button(
-            actions, text="Deseleccionar filtrados", command=lambda: self._seleccionar_filtrados(False),
-            bg="white", fg=NAVY, relief="solid", bd=1, padx=10, pady=5, cursor="hand2",
-        ).pack(side="left", padx=5)
-        tk.Button(
-            actions, text="Marcar agotado con proveedor", command=self.excluir_seleccion,
-            bg="#FFF4E2", fg="#805100", relief="solid", bd=1, padx=10, pady=5, cursor="hand2",
-        ).pack(side="left", padx=5)
-        tk.Button(
-            actions, text="Ver exclusiones", command=self.ver_exclusiones,
-            bg="white", fg=NAVY, relief="solid", bd=1, padx=10, pady=5, cursor="hand2",
-        ).pack(side="left", padx=5)
-        self.result_info = tk.Label(actions, text="", bg=PALE, fg=MUTED, font=("Segoe UI", 9))
-        self.result_info.pack(side="right", padx=6)
+        actions = ttk.Frame(content)
+        actions.grid(row=1, column=0, sticky="ew", pady=6)
+        ttk.Button(actions, text="Piezas por paquete…", command=self.configurar_paquete).pack(side="left")
+        ttk.Button(actions, text="Editar paquetes…", command=self.editar_actual).pack(side="left", padx=4)
+        menu_button = ttk.Menubutton(actions, text="Selección")
+        menu = tk.Menu(menu_button, tearoff=False)
+        menu.add_command(label="Incluir tonos visibles", command=lambda: self._seleccionar_filtrados(True))
+        menu.add_command(label="Quitar tonos visibles", command=lambda: self._seleccionar_filtrados(False))
+        menu_button.configure(menu=menu)
+        menu_button.pack(side="left")
+        ttk.Button(actions, text="Marcar agotado…", command=self.excluir_seleccion).pack(side="left", padx=4)
+        ttk.Button(actions, text="Exclusiones", command=self.ver_exclusiones).pack(side="left")
+        ttk.Checkbutton(actions, text="Ver agotados", variable=self.show_excluded_var,
+                        command=self._render).pack(side="left", padx=4)
+        self.result_info = ttk.Label(actions)
+        self.result_info.pack(side="right")
 
         table_frame = tk.Frame(content, bg="white", bd=1, relief="solid")
         table_frame.grid(row=2, column=0, sticky="nsew")
         table_frame.grid_rowconfigure(0, weight=1)
         table_frame.grid_columnconfigure(0, weight=1)
         columns = (
-            "seleccionar", "marca", "hilo", "codigo_color", "stock",
+            "seleccionar", "producto", "codigo_color", "stock", "tamano",
             "sugerida", "comprar", "costo", "subtotal", "estado",
         )
-        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
+        style = ttk.Style(self)
+        style.configure("Compra.Treeview", rowheight=28)
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse", style="Compra.Treeview")
         headings = {
-            "seleccionar": "Incluir", "marca": "Marca", "hilo": "Producto / hilo",
-            "codigo_color": "Código / color", "stock": "Stock actual",
-            "sugerida": "Cant. sugerida", "comprar": "Cant. a comprar",
-            "costo": "Costo unitario", "subtotal": "Subtotal", "estado": "Estado",
+            "seleccionar": "Incluir", "producto": "Marca / línea", "tamano": "Pzas/paq.",
+            "codigo_color": "Tono / código", "stock": "Stock (pz)",
+            "sugerida": "Paq. sugeridos", "comprar": "Paq. a pedir",
+            "costo": "$ / paquete", "subtotal": "Subtotal", "estado": "Estado",
         }
         widths = {
-            "seleccionar": 65, "marca": 120, "hilo": 170, "codigo_color": 190,
-            "stock": 85, "sugerida": 95, "comprar": 110, "costo": 105,
-            "subtotal": 115, "estado": 235,
+            "seleccionar": 54, "producto": 168, "tamano": 72, "codigo_color": 142,
+            "stock": 76, "sugerida": 100, "comprar": 90, "costo": 95,
+            "subtotal": 92, "estado": 152,
         }
         for column in columns:
             self.tree.heading(column, text=headings[column])
-            anchor = "w" if column in {"marca", "hilo", "codigo_color", "estado"} else "center"
-            self.tree.column(column, width=widths[column], minwidth=55, anchor=anchor)
+            anchor = "w" if column in {"producto", "codigo_color", "estado"} else "center"
+            self.tree.column(column, width=widths[column], minwidth=widths[column], anchor=anchor)
         self.tree.column("costo", anchor="e")
         self.tree.column("subtotal", anchor="e")
         yscroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
@@ -247,12 +217,16 @@ class QueComprarWindow(tk.Toplevel):
         self.tree.tag_configure("excluded", background="#F0F1F3", foreground="#7B8491")
         self.tree.tag_configure("not_selected", foreground="#8995A5")
         self.tree.bind("<Double-1>", self._double_click)
+        self.tree.bind("<Button-1>", self._click_incluir)
         self.tree.bind("<space>", self._toggle_selected)
+        self.tree.bind("<<TreeviewSelect>>", self._detalle)
+        self.detail = ttk.Label(content, anchor="w", wraplength=740)
+        self.detail.grid(row=3, column=0, sticky="ew", pady=(6, 0))
 
         footer = tk.Frame(content, bg="white", bd=1, relief="solid", padx=12, pady=8)
-        footer.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        self.products_label = self._metric(footer, "Productos", "0")
-        self.pieces_label = self._metric(footer, "Piezas", "0")
+        footer.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        self.products_label = self._metric(footer, "Paquetes a pedir", "0")
+        self.pieces_label = self._metric(footer, "Equivalen a", "0 piezas")
         self.total_label = self._metric(footer, "Total pedido", "$0.00")
         self.remaining_label = self._metric(footer, "Presupuesto restante", "$0.00")
         self.warning_label = tk.Label(
@@ -296,12 +270,12 @@ class QueComprarWindow(tk.Toplevel):
     def _budget(self):
         raw = self.budget_var.get().replace("$", "").replace(",", "").strip()
         if not raw:
-            return 0.0
+            return None
         try:
             value = float(raw)
         except ValueError as exc:
             raise ValueError("Captura un presupuesto válido.") from exc
-        if value < 0:
+        if not math.isfinite(value) or value < 0:
             raise ValueError("El presupuesto no puede ser negativo.")
         return value
 
@@ -327,15 +301,15 @@ class QueComprarWindow(tk.Toplevel):
             self.filas = preparar_recomendaciones(
                 raw_rows, presupuesto=budget, exclusiones=self.exclusiones,
                 proveedor=self.provider_var.get(),
+                presentaciones=self.exclusiones.presentaciones(),
             )
             for row in self.filas:
                 prior = previous.get(row["clave"])
                 if not prior or row.get("exclusion"):
                     continue
                 row.update(prior)
-            aplicar_presupuesto(self.filas, budget, respetar_manuales=True)
             self._update_filter_options(raw_rows)
-            self._render()
+            self._recalcular()
         except Exception as exc:
             messagebox.showerror("No se pudieron actualizar", str(exc), parent=self)
 
@@ -351,12 +325,21 @@ class QueComprarWindow(tk.Toplevel):
 
     def ajustar_presupuesto(self):
         try:
-            aplicar_presupuesto(self.filas, self._budget(), respetar_manuales=False)
-            for row in self.filas:
-                row["edicion_manual"] = False
-            self._render()
+            self._recalcular()
         except Exception as exc:
             messagebox.showerror("Presupuesto inválido", str(exc), parent=self)
+
+    def _pedido(self):
+        return filtrar_recomendaciones(self.filas, self.brand_filter.selected(), self.line_filter.selected())
+
+    def _recalcular(self):
+        try:
+            budget = self._budget()
+        except ValueError as exc:
+            self.warning_label.configure(text=str(exc))
+            return
+        aplicar_presupuesto(self._pedido(), budget)
+        self._render()
 
     def _visible_rows(self):
         return filtrar_recomendaciones(
@@ -368,16 +351,18 @@ class QueComprarWindow(tk.Toplevel):
         )
 
     def _render(self):
+        previo = self._selected_row()
+        scroll = self.tree.yview()
         self._close_editor()
         self.tree.delete(*self.tree.get_children())
         self.item_to_row.clear()
         visible = self._visible_rows()
         for index, row in enumerate(visible):
-            selected = bool(row.get("seleccionado") and not row.get("exclusion"))
+            selected = bool(row.get("seleccionado") and not row.get("exclusion") and row["costo_paquete"])
             quantity = _int(row.get("cantidad_compra"))
-            subtotal = quantity * float(row.get("costo_unitario") or 0)
+            subtotal = quantity * row["costo_paquete"]
             code_color = " / ".join(
-                value for value in (str(row.get("codigo") or "").strip(), str(row.get("color") or "").strip()) if value
+                value for value in (str(row.get("color") or "").strip(), str(row.get("codigo") or "").strip()) if value
             )
             if row.get("exclusion"):
                 tag = "excluded"
@@ -392,37 +377,60 @@ class QueComprarWindow(tk.Toplevel):
             iid = f"row-{index}"
             self.item_to_row[iid] = row
             self.tree.insert("", "end", iid=iid, tags=(tag,), values=(
-                "Sí" if selected else "No",
-                row.get("marca") or "",
-                row.get("hilo") or "",
+                "☑" if selected and quantity else "☐",
+                f"{row['marca']} / {row['hilo']}",
                 code_color,
-                _int(row.get("stock")),
+                row.get("stock", 0),
+                row["piezas_por_paquete"] or "Definir…",
                 _int(row.get("cantidad_sugerida")),
                 quantity,
-                _money(row.get("costo_unitario")),
+                _money(row["costo_paquete"]) if row["costo_paquete"] else "—",
                 _money(subtotal),
                 row.get("estado_compra") or "Disponible",
             ))
-        self.result_info.configure(text=f"{len(visible)} de {len(self.filas)} recomendaciones visibles")
+            if previo and previo["clave"] == row["clave"]:
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+        if scroll:
+            self.tree.yview_moveto(scroll[0])
+        self.result_info.configure(text=f"{len(visible)} tonos")
+        if visible and not self.tree.selection():
+            self.tree.selection_set("row-0")
+            self.tree.focus("row-0")
+        self._detalle()
         self._update_totals()
+
+    def _detalle(self, _event=None):
+        row = self._selected_row()
+        if not row:
+            self.detail.configure(text="No hay tonos con estos filtros.")
+        elif not row["piezas_por_paquete"]:
+            self.detail.configure(text=f"{row['hilo']} · {row['color']}: falta definir cuántas piezas trae el paquete.")
+        else:
+            n = row["piezas_por_paquete"]
+            cantidad = row["cantidad_compra"]
+            self.detail.configure(text=(
+                f"{row['hilo']} · {row['color']}   |   Reposición sugerida: {row['comprar']} piezas   |   "
+                f"Pedido: {cantidad} paq. × {n} pzas. = {cantidad*n} piezas"
+            ))
 
     def _update_totals(self):
         try:
-            totals = calcular_totales(self.filas, self._budget())
+            totals = calcular_totales(self._pedido(), self._budget())
         except ValueError:
-            totals = calcular_totales(self.filas, 0)
-        self.products_label.configure(text=str(totals["productos"]))
-        self.pieces_label.configure(text=f"{totals['piezas']:,}")
+            totals = calcular_totales(self._pedido())
+        self.products_label.configure(text=str(totals["paquetes"]))
+        self.pieces_label.configure(text=f"{totals['piezas']:,} piezas")
         self.total_label.configure(text=_money(totals["total"]))
         if totals["restante"] is None:
             self.remaining_label.configure(text="Sin límite", fg=TEXT)
         elif totals["excedido"]:
-            self.remaining_label.configure(text=_money(abs(totals["restante"])), fg=RED)
+            self.remaining_label.configure(text=_money(totals["restante"]), fg=RED)
         else:
             self.remaining_label.configure(text=_money(totals["restante"]), fg=GREEN)
         self.warning_label.configure(
             text=(
-                f"Supera el presupuesto por {_money(abs(totals['restante']))}; ajusta cantidades."
+                "Excede el límite"
                 if totals["excedido"] else ""
             )
         )
@@ -438,6 +446,7 @@ class QueComprarWindow(tk.Toplevel):
         self._provider_job = self.after(350, self._refresh_exclusion_status)
 
     def _refresh_exclusion_status(self):
+        self._provider_job = None
         for row in self.filas:
             old = row.get("exclusion")
             current = self.exclusiones.coincidencia(row, proveedor=self.provider_var.get())
@@ -451,12 +460,7 @@ class QueComprarWindow(tk.Toplevel):
             elif old:
                 row["seleccionado"] = True
                 row["estado_compra"] = "Disponible"
-        try:
-            budget = self._budget()
-        except ValueError:
-            budget = 0
-        aplicar_presupuesto(self.filas, budget, respetar_manuales=True)
-        self._render()
+        self._recalcular()
 
     def _seleccionar_filtrados(self, selected):
         for row in self._visible_rows():
@@ -465,10 +469,8 @@ class QueComprarWindow(tk.Toplevel):
             row["seleccionado"] = selected
             if not selected:
                 row["cantidad_compra"] = 0
-            elif _int(row.get("cantidad_compra")) <= 0:
-                row["cantidad_compra"] = _int(row.get("cantidad_sugerida"))
-            row["edicion_manual"] = True
-        self._render()
+            row["edicion_manual"] = False
+        self._recalcular()
 
     def _selected_row(self):
         selection = self.tree.selection()
@@ -476,16 +478,25 @@ class QueComprarWindow(tk.Toplevel):
 
     def _toggle_selected(self, _event=None):
         row = self._selected_row()
-        if not row or row.get("exclusion"):
+        if not row or row.get("exclusion") or not row["costo_paquete"]:
             return "break"
-        row["seleccionado"] = not row.get("seleccionado")
-        if row["seleccionado"] and _int(row.get("cantidad_compra")) <= 0:
-            row["cantidad_compra"] = _int(row.get("cantidad_sugerida"))
-        elif not row["seleccionado"]:
-            row["cantidad_compra"] = 0
-        row["edicion_manual"] = True
-        self._render()
+        row["seleccionado"] = not (row.get("seleccionado") and row["cantidad_compra"])
+        row["edicion_manual"] = False
+        self._recalcular()
         return "break"
+
+    def _click_incluir(self, event):
+        item = self.tree.identify_row(event.y)
+        if item and self.tree.identify_column(event.x) == "#1":
+            self.tree.selection_set(item)
+            return self._toggle_selected()
+
+    def editar_actual(self):
+        sel = self.tree.selection()
+        if sel:
+            self._edit_quantity(sel[0])
+        else:
+            messagebox.showinfo("Editar paquetes", "Selecciona un tono.", parent=self)
 
     def _double_click(self, event):
         item = self.tree.identify_row(event.y)
@@ -493,8 +504,8 @@ class QueComprarWindow(tk.Toplevel):
         if not item:
             return
         self.tree.selection_set(item)
-        if column == "#1":
-            self._toggle_selected()
+        if column == "#5":
+            self.configurar_paquete()
         elif column == "#7":
             self._edit_quantity(item)
 
@@ -502,19 +513,27 @@ class QueComprarWindow(tk.Toplevel):
         row = self.item_to_row.get(item)
         if not row or row.get("exclusion"):
             return
+        if not row["piezas_por_paquete"]:
+            self.configurar_paquete()
+            return
+        if not row["costo_paquete"]:
+            messagebox.showinfo("Sin costo", "Falta el costo de adquisición de este tono.", parent=self)
+            return
         bbox = self.tree.bbox(item, "#7")
         if not bbox:
             return
         self._close_editor()
         x, y, width, height = bbox
-        editor = ttk.Entry(self.tree)
-        editor.insert(0, str(_int(row.get("cantidad_compra"))))
+        editor = ttk.Spinbox(self.tree, from_=0, to=99999)
+        editor.set(str(_int(row.get("cantidad_compra"))))
         editor.select_range(0, "end")
         editor.place(x=x, y=y, width=width, height=height)
         editor.focus_set()
         self._editor = editor
 
         def save(_event=None):
+            if self._editor is not editor:
+                return "break"
             try:
                 quantity = int(editor.get())
                 if quantity < 0:
@@ -527,7 +546,7 @@ class QueComprarWindow(tk.Toplevel):
             row["seleccionado"] = quantity > 0
             row["edicion_manual"] = True
             self._close_editor()
-            self._render()
+            self._recalcular()
             return "break"
 
         editor.bind("<Return>", save)
@@ -541,6 +560,50 @@ class QueComprarWindow(tk.Toplevel):
                 editor.destroy()
             except tk.TclError:
                 pass
+
+    def configurar_paquete(self):
+        row = self._selected_row()
+        if not row:
+            messagebox.showinfo("Piezas por paquete", "Selecciona primero un tono de la línea.", parent=self)
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Piezas por paquete")
+        dialog.transient(self)
+        dialog.grab_set()
+        form = ttk.Frame(dialog, padding=16)
+        form.pack(fill="both", expand=True)
+        ttk.Label(form, text=f"{row['marca']} / {row['hilo']}", font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(form, text="Piezas que contiene un paquete").pack(anchor="w", pady=(12, 2))
+        size = tk.StringVar(dialog, value=str(row["piezas_por_paquete"] or ""))
+        field = ttk.Spinbox(form, from_=1, to=99999, textvariable=size)
+        field.pack(fill="x")
+        field.focus_set()
+        scope = tk.BooleanVar(dialog, value=False)
+        ttk.Radiobutton(form, text="Toda la línea", variable=scope, value=False).pack(anchor="w", pady=(12, 0))
+        ttk.Radiobutton(form, text=f"Solo {row['color']} / {row['codigo']}", variable=scope, value=True).pack(anchor="w")
+
+        def guardar(_event=None):
+            try:
+                n = int(size.get())
+                self.exclusiones.guardar_presentacion(row, n, solo_producto=scope.get())
+                sizes = self.exclusiones.presentaciones()
+            except (ValueError, RuntimeError) as exc:
+                messagebox.showerror("No se pudo guardar", str(exc) if isinstance(exc, RuntimeError)
+                                     else "Indica un número entero mayor que cero.", parent=dialog)
+                return
+            for item in self.filas:
+                nuevo = piezas_por_paquete(item, sizes)
+                if nuevo != item["piezas_por_paquete"]:
+                    aplicar_presentacion(item, nuevo)
+            dialog.destroy()
+            self._recalcular()
+
+        buttons = ttk.Frame(form)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(buttons, text="Cancelar", command=dialog.destroy).pack(side="left")
+        ttk.Button(buttons, text="Guardar tamaño", command=guardar).pack(side="right")
+        dialog.bind("<Return>", guardar)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
 
     def excluir_seleccion(self):
         row = self._selected_row()
@@ -670,11 +733,19 @@ class QueComprarWindow(tk.Toplevel):
         self._export("pdf")
 
     def _export(self, extension):
-        rows = seleccion_exportable(self.filas)
+        try:
+            budget = self._budget()
+        except ValueError as exc:
+            messagebox.showerror("Presupuesto inválido", str(exc), parent=self)
+            return
+        if self._provider_job:
+            self.after_cancel(self._provider_job)
+            self._refresh_exclusion_status()
+        rows = seleccion_exportable(self._pedido())
         if not rows:
             messagebox.showinfo("Sin productos", "Selecciona al menos un producto con cantidad mayor que cero.", parent=self)
             return
-        totals = calcular_totales(self.filas, self._budget())
+        totals = calcular_totales(self._pedido(), budget)
         if totals["excedido"]:
             proceed = messagebox.askyesno(
                 "Presupuesto excedido",
@@ -707,13 +778,9 @@ class QueComprarWindow(tk.Toplevel):
         messagebox.showinfo(
             "Pedido exportado",
             f"Archivo guardado correctamente.\n\n{result['productos']} productos · "
-            f"{result['piezas']} piezas · {_money(result['total'])}",
+            f"{result['paquetes']} paquetes ({result['piezas']} piezas) · {_money(result['total'])}",
             parent=self,
         )
-        try:
-            os.startfile(str(path))
-        except OSError:
-            pass
 
 
 def abrir_que_comprar(parent, cargar_recomendaciones, cargar_catalogo):

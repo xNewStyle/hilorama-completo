@@ -480,7 +480,11 @@ def ensure_schema():
 @app.before_request
 def before_request():
     if request.path.startswith("/api/") and request.path != "/api/health":
-        ensure_schema()
+        if request.endpoint == "consulta_manual_empaque":
+            if not os.environ.get("MOBILE_PIN", "").strip() or not request.headers.get("X-Mobile-Pin"):
+                return jsonify(ok=False, error="Se requiere el PIN del móvil."), 401
+        else:
+            ensure_schema()
         err = require_pin()
         if err:
             return err
@@ -2887,6 +2891,41 @@ def guardar_comprobante_nota(nota_id):
 # =========================
 # Empacador móvil
 # =========================
+@app.get("/api/empacador/consulta-manual/<folio>")
+def consulta_manual_empaque(folio):
+    """Solo lectura con el PIN móvil; la edición usa la sesión personal del empacador."""
+    ref = folio.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9_-]{1,64}", ref):
+        return jsonify(ok=False, error="Escribe el número o folio de la nota."), 400
+    candidatos = {ref}
+    numero = re.fullmatch(r"(?:(COT|VEN)-?)?([0-9]+)", ref)
+    if numero:
+        prefijo, digitos = numero.groups()
+        for tipo in ([prefijo] if prefijo else ["COT", "VEN"]):
+            candidatos.add(f"{tipo}-{int(digitos):05d}")
+    with DB() as db:
+        db.execute("SET TRANSACTION READ ONLY")
+        filas = db.execute("""
+            SELECT n.id, n.estado, COALESCE(NULLIF(n.cliente_nombre,''), c.nombre, '') AS cliente
+            FROM notas n LEFT JOIN clientes c ON c.id=n.cliente_id
+            WHERE n.id::text=ANY(%s) LIMIT 2
+        """, (sorted(candidatos),)).fetchall()
+        if not filas:
+            return jsonify(ok=False, error="No se encontró la nota."), 404
+        if len(filas) > 1:
+            return jsonify(ok=False, error="Hay varias notas con ese número. Escribe el folio completo."), 409
+        nota = dict(filas[0])
+        nota["productos"] = db.execute("""
+            SELECT i.id AS item_id, i.producto_id, i.codigo, i.marca, i.hilo, i.color,
+                   i.cantidad, COALESCE(i.empacadas,0) AS empacadas, p.codigo_barras
+            FROM items i LEFT JOIN productos p ON p.id=i.producto_id
+            WHERE i.nota_id=%s ORDER BY i.id
+        """, (nota["id"],)).fetchall()
+    respuesta = jsonify(json_safe(nota))
+    respuesta.headers["Cache-Control"] = "no-store"
+    return respuesta
+
+
 @app.route("/api/empacador/notas")
 def empacador_notas():
     q = (request.args.get("q") or "").strip().lower()

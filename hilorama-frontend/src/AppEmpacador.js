@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { API_URL } from "./config";
+import NotaManual from "./NotaManual";
 
 
 const beepOk = () => {
@@ -47,10 +48,11 @@ function BarraProgreso({ porcentaje, estado }) {
   );
 }
 
-function App() {
+function App({ token: tokenInicial }) {
   const [usuario, setUsuario] = useState("");
   const [password, setPassword] = useState("");
-  const [token, setToken] = useState(null);
+  const [token, setToken] = useState(tokenInicial || null);
+  const [manual, setManual] = useState(false);
   const [mensaje, setMensaje] = useState("");
   const [tema, setTema] = useState("auto"); 
 // "claro" | "oscuro" | "auto"
@@ -66,15 +68,6 @@ function App() {
   const modoOscuro =
   tema === "oscuro" || (tema === "auto" && esOscuroSistema);
 
-  const estilosAnimacion = `
-  @keyframes shake {
-    0% { transform: translateX(0); }
-    25% { transform: translateX(-4px); }
-    50% { transform: translateX(4px); }
-    75% { transform: translateX(-4px); }
-    100% { transform: translateX(0); }
-  }
-  `;
   const colores = {
     fondo: modoOscuro ? "#111827" : "#F9FAFB",
     tarjeta: modoOscuro ? "#1F2937" : "#FFFFFF",
@@ -171,7 +164,6 @@ function App() {
     })
       .then((res) => res.json())
       .then((data) => {
-          console.log("Notas recibidas:", data);
         if (Array.isArray(data)) {
           setNotas(data);
         } else {
@@ -379,6 +371,32 @@ function App() {
     );
   }
 
+  const botonManual = (
+    <button className="buscar-nota-manual" onClick={() => setManual(true)}>
+      Buscar nota manualmente
+    </button>
+  );
+  if (manual) {
+    return (
+      <NotaManual
+        token={token}
+        oscuro={modoOscuro}
+        folioInicial={notaActiva?.id}
+        volver={() => setManual(false)}
+        alGuardar={actual => {
+          const actualizar = n => n?.id !== actual.id ? n : {
+            ...n, estado: actual.estado, cliente: actual.cliente,
+            productos: actual.productos.map(p => ({
+              ...p, id: p.item_id, pz_requeridas: p.cantidad, pz_empacadas: p.empacadas,
+            })),
+          };
+          setNotas(prev => prev.map(actualizar));
+          setNotaActiva(actualizar);
+        }}
+      />
+    );
+  }
+
   /* ======================
      NOTA ABIERTA
   ====================== */
@@ -405,6 +423,7 @@ function App() {
           <strong>Paquetería:</strong>{" "}
           {notaActiva.paqueteria ?? "Entrega personal"}
         </p>
+        {botonManual}
         <div style={{ marginTop: 15, display: "flex", gap: 10 }}>
   
           <button
@@ -702,13 +721,13 @@ function App() {
   return (
     <div style={{ padding: 20 }}>
       <h1>Notas asignadas</h1>
+      {botonManual}
 
       {Array.isArray(notas) &&
         notas.map((nota) => (
           <div
             key={nota.id}
             onClick={() => {
-              console.log("NOTA ABIERTA:", nota);
               setNotaActiva(nota);
             }}
 
